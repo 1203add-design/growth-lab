@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-    <title>假日實驗室</title>
+    <title>成長實驗室</title>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Urbanist:wght@400;500;700&family=Noto+Sans+TC:wght@400;700&display=swap" rel="stylesheet">
@@ -238,6 +238,52 @@
         .modal-title { margin-top: 0; color: #0984e3; font-size: 1.2rem; margin-bottom: 15px; border-bottom: 2px dashed #74b9ff; padding-bottom: 8px; }
         .modal-select { width: 100%; padding: 10px; border: 2px solid #dfe6e9; border-radius: 10px; margin-bottom: 20px; font-size: 1rem; color: var(--primary); font-weight: bold; }
         .modal-actions { display: flex; gap: 10px; justify-content: flex-end; }
+
+        .sync-status-badge {
+            position: fixed; right: 14px; bottom: 14px; z-index: 1500;
+            display: inline-flex; align-items: center; gap: 7px;
+            padding: 6px 12px; border-radius: 999px;
+            font-size: 0.8rem; font-weight: 700;
+            box-shadow: 0 4px 14px rgba(0,0,0,0.08);
+            backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+            border: 1px solid #dfe6e9; background: rgba(241, 242, 246, 0.92); color: #636e72;
+            transition: all 0.25s ease;
+        }
+        .sync-status-badge .sync-dot {
+            width: 8px; height: 8px; border-radius: 50%; background: #95a5a6; flex-shrink: 0;
+        }
+        .sync-status-badge.syncing {
+            background: rgba(255, 243, 205, 0.95); color: #b7791f; border-color: #ffeaa7;
+        }
+        .sync-status-badge.syncing .sync-dot {
+            background: #f39c12; animation: pulse 1s infinite;
+        }
+        .sync-status-badge.synced {
+            background: rgba(232, 248, 245, 0.95); color: #00896b; border-color: #a3e4d7;
+        }
+        .sync-status-badge.synced .sync-dot {
+            background: #00b894;
+        }
+        .sync-status-badge.offline {
+            background: rgba(241, 242, 246, 0.95); color: #636e72; border-color: #dfe6e9;
+        }
+        .sync-status-badge.offline .sync-dot {
+            background: #b2bec3;
+        }
+
+        .app-footer {
+            text-align: center;
+            padding: 8px 12px 44px;
+            font-size: 0.82rem;
+            color: #95a5a6;
+        }
+        .btn-switch-family {
+            background: none; border: none; padding: 4px 6px;
+            color: #7f8c8d; font-size: 0.82rem; font-family: inherit;
+            text-decoration: underline; cursor: pointer;
+            transition: color 0.2s ease;
+        }
+        .btn-switch-family:hover { color: #0984e3; }
     </style>
 </head>
 <body>
@@ -369,6 +415,41 @@
             <button class="tab-btn" style="background:#0984e3; color:white; padding:8px 24px; font-size:1.05rem;" onclick="promptAddDomain()">➕ 新增自訂領域</button>
         </div>
     </div>
+
+    <footer class="app-footer">
+        <span>成長實驗室</span>
+        <span id="footer-family-hint" style="margin: 0 6px;"></span>
+        <button type="button" class="btn-switch-family" onclick="switchFamilyCode()">切換家庭代碼</button>
+    </footer>
+</div>
+
+<div id="sync-status-badge" class="sync-status-badge offline" title="雲端同步狀態">
+    <span class="sync-dot"></span>
+    <span id="sync-status-text">離線快取模式</span>
+</div>
+
+<!-- 家庭專屬代碼輸入彈窗 -->
+<div id="familyCodeModal" class="modal-overlay" style="z-index: 3000;">
+    <div class="modal-box" style="max-width: 420px;">
+        <h3 class="modal-title">🔑 綁定家庭專屬代碼</h3>
+        <div style="font-size: 0.9rem; color: #636e72; margin-bottom: 14px; line-height: 1.5;">
+            請輸入一組 <b>8～12 碼英數混合</b>的「家庭專屬代碼」，相同代碼即可跨裝置即時同步時間管理與點數資料。
+        </div>
+        <input
+            type="text"
+            id="family-code-input"
+            maxlength="12"
+            autocomplete="off"
+            placeholder="例如：Lab2026Go"
+            style="width: 100%; box-sizing: border-box; padding: 12px; font-size: 1.05rem; letter-spacing: 1px; margin-bottom: 8px;"
+            oninput="clearFamilyCodeError()"
+            onkeydown="if(event.key==='Enter'){ event.preventDefault(); submitFamilyCode(); }"
+        >
+        <div id="family-code-error" style="color: #d63031; font-size: 0.85rem; font-weight: bold; min-height: 20px; margin-bottom: 14px;"></div>
+        <div class="modal-actions">
+            <button type="button" class="tab-btn" style="background:#0984e3; color:white; border:none; width:100%;" onclick="submitFamilyCode()">確認並連線</button>
+        </div>
+    </div>
 </div>
 
 <!-- Modal 彈出視窗區塊 -->
@@ -487,7 +568,26 @@
     </div>
 </div>
 
-<script>
+<script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
+    import { getFirestore, doc, onSnapshot, setDoc } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
+
+    const firebaseConfig = {
+        apiKey: "AIzaSyBwkiDQX6DDtnb8AWeEL9QbOHtkxw2dJ8c",
+        authDomain: "growth-lab-b5f63.firebaseapp.com",
+        projectId: "growth-lab-b5f63",
+        storageBucket: "growth-lab-b5f63.firebasestorage.app",
+        messagingSenderId: "979917688193",
+        appId: "1:979917688193:web:39227170f6d24a537dac80",
+        measurementId: "G-EXNX1SCK5G"
+    };
+
+    const FAMILY_CODE_STORAGE_KEY = 'familyCode';
+    const LOCAL_CACHE_KEY = 'holidayLabData_v17.0';
+    const LEGACY_CACHE_KEY = 'holidayLabData_v16.6';
+    const SAVE_DEBOUNCE_MS = 300;
+    const coreDomains = ["語文/閱讀", "數學/邏輯", "社會/人文", "自然/科技", "藝術", "健康/體育", "綜合", "其他"];
+
     function getLocalISODate(d) {
         return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Taipei', year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
     }
@@ -506,26 +606,124 @@
             .replace(/'/g, '&#39;');
     }
 
-    let appData = JSON.parse(localStorage.getItem('holidayLabData_v17.0')) || JSON.parse(localStorage.getItem('holidayLabData_v16.6')) || {
-        ep: 0, startDate: "2026-07-01", endDate: "2026-08-30",
-        goals: [], projects: [], 
-        domainOptions: {
-            "語文/閱讀": [{type:"指定", name:"閱讀第1章", memo:"", hidden:false, ep: 5}],
-            "數學/邏輯": [{type:"指定", name:"完成數學習作", memo:"", hidden:false, ep: 5}],
-            "社會/人文": [{type:"自主", name:"查閱歷史地圖", memo:"", hidden:false, ep: 5}],
-            "自然/科技": [{type:"指定", name:"自然觀察日記", memo:"", hidden:false, ep: 5}],
-            "藝術": [{type:"自主", name:"繪畫創作", memo:"", hidden:false, ep: 5}],
-            "健康/體育": [{type:"指定", name:"跳繩", memo:"", hidden:false, ep: 5}],
-            "綜合": [{type:"指定", name:"整理房間", memo:"", hidden:false, ep: 5}]
-        },
-        days: {} 
-    };
-
-    const coreDomains = ["語文/閱讀", "數學/邏輯", "社會/人文", "自然/科技", "藝術", "健康/體育", "綜合", "其他"];
-    
-    if (!appData.domainOptions["其他"]) {
-        appData.domainOptions["其他"] = [];
+    function createDefaultAppData() {
+        return {
+            ep: 0, startDate: "2026-07-01", endDate: "2026-08-30",
+            goals: [], projects: [],
+            domainOptions: {
+                "語文/閱讀": [{type:"指定", name:"閱讀第1章", memo:"", hidden:false, ep: 5}],
+                "數學/邏輯": [{type:"指定", name:"完成數學習作", memo:"", hidden:false, ep: 5}],
+                "社會/人文": [{type:"自主", name:"查閱歷史地圖", memo:"", hidden:false, ep: 5}],
+                "自然/科技": [{type:"指定", name:"自然觀察日記", memo:"", hidden:false, ep: 5}],
+                "藝術": [{type:"自主", name:"繪畫創作", memo:"", hidden:false, ep: 5}],
+                "健康/體育": [{type:"指定", name:"跳繩", memo:"", hidden:false, ep: 5}],
+                "綜合": [{type:"指定", name:"整理房間", memo:"", hidden:false, ep: 5}],
+                "其他": []
+            },
+            days: {}
+        };
     }
+
+    function safeReadLocalCache() {
+        try {
+            const rawV17 = localStorage.getItem(LOCAL_CACHE_KEY);
+            if (rawV17) return JSON.parse(rawV17);
+            const rawV16 = localStorage.getItem(LEGACY_CACHE_KEY);
+            if (rawV16) return JSON.parse(rawV16);
+        } catch (err) {
+            console.warn("讀取本機快取失敗，改用預設資料：", err);
+        }
+        return null;
+    }
+
+    function safeWriteLocalCache(data) {
+        try {
+            localStorage.setItem(LOCAL_CACHE_KEY, JSON.stringify(data));
+            return true;
+        } catch (err) {
+            console.warn("寫入本機離線快取失敗：", err);
+            return false;
+        }
+    }
+
+    function sanitizeForFirestore(data) {
+        return JSON.parse(JSON.stringify(data));
+    }
+
+    function sortDomainOptionsOnData(data, domain) {
+        const typeWeight = { "指定": 1, "自主": 2, "其他": 3 };
+        data.domainOptions[domain].sort((a, b) => {
+            let wA = typeWeight[a.type] || 99; let wB = typeWeight[b.type] || 99;
+            if (wA !== wB) return wA - wB;
+            let pA = (a.memo === "★專案") ? 1 : 2; let pB = (b.memo === "★專案") ? 1 : 2;
+            if (pA !== pB) return pA - pB;
+            return 0;
+        });
+    }
+
+    function normalizeAppData(raw) {
+        const fallback = createDefaultAppData();
+        const data = (raw && typeof raw === 'object') ? JSON.parse(JSON.stringify(raw)) : fallback;
+
+        if (typeof data.ep !== 'number' || Number.isNaN(data.ep)) data.ep = 0;
+        if (!data.startDate) data.startDate = fallback.startDate;
+        if (!data.endDate) data.endDate = fallback.endDate;
+        if (!Array.isArray(data.goals)) data.goals = [];
+        if (!Array.isArray(data.projects)) data.projects = [];
+        if (!data.domainOptions || typeof data.domainOptions !== 'object') {
+            data.domainOptions = fallback.domainOptions;
+        }
+        if (!Array.isArray(data.domainOptions["其他"])) {
+            data.domainOptions["其他"] = [];
+        }
+        if (!data.days || typeof data.days !== 'object') data.days = {};
+
+        data.projects.forEach(p => {
+            if (!p.status) p.status = 'active';
+            if (p.ep === undefined) p.ep = 5;
+            if (!p.id) {
+                p.id = generateUUID();
+                let opt = data.domainOptions[p.domain]?.find(o => o.name === p.name && o.memo === "★專案");
+                if (opt) opt.id = p.id;
+
+                Object.keys(data.days).forEach(date => {
+                    if (data.days[date]?.tasks) {
+                        data.days[date].tasks.forEach(t => {
+                            if (t.progress === p.name && !t.projId) t.projId = p.id;
+                        });
+                    }
+                });
+            }
+        });
+
+        Object.keys(data.domainOptions).forEach(dom => {
+            if (!Array.isArray(data.domainOptions[dom])) {
+                data.domainOptions[dom] = [];
+            }
+            data.domainOptions[dom] = data.domainOptions[dom].map(opt => {
+                if (typeof opt === 'string') return {id: generateUUID(), type: "指定", name: opt, memo: "", hidden: false, ep: 5};
+                if (!opt.id) opt.id = generateUUID();
+                if (!opt.type) opt.type = "指定";
+                if (opt.memo === "★長期專案") opt.memo = "★專案";
+                if (opt.hidden === undefined) opt.hidden = false;
+                if (opt.ep === undefined) opt.ep = 5;
+                return opt;
+            });
+            sortDomainOptionsOnData(data, dom);
+        });
+
+        Object.keys(data.days).forEach(date => {
+            if (data.days[date]?.tasks) {
+                data.days[date].tasks.forEach(t => {
+                    if (t.ep === undefined) t.ep = 5;
+                });
+            }
+        });
+
+        return data;
+    }
+
+    let appData = normalizeAppData(safeReadLocalCache() || createDefaultAppData());
 
     function getDynamicDomains() {
         let currentDomains = Object.keys(appData.domainOptions);
@@ -536,6 +734,329 @@
     }
 
     let domains = getDynamicDomains();
+
+    // Firebase 初始化與雲端同步狀態
+    const CLIENT_ID = generateUUID();
+    let db = null;
+    let currentFamilyCode = '';
+    let unsubscribeSnapshot = null;
+    let cloudSaveTimer = null;
+    let hasPendingCloudWrite = false;
+    let isInitialSnapshotDone = false;
+    let userHasNavigatedDate = false;
+
+    function isFirebaseConfigured(cfg) {
+        return Boolean(
+            cfg &&
+            typeof cfg.apiKey === 'string' && cfg.apiKey.trim() !== '' &&
+            typeof cfg.projectId === 'string' && cfg.projectId.trim() !== ''
+        );
+    }
+
+    if (isFirebaseConfigured(firebaseConfig)) {
+        try {
+            const firebaseApp = initializeApp(firebaseConfig);
+            db = getFirestore(firebaseApp);
+        } catch (err) {
+            console.error("Firebase 初始化失敗，將改用離線快取模式：", err);
+            db = null;
+        }
+    }
+
+    function setSyncStatus(mode, detail = '') {
+        const badge = document.getElementById('sync-status-badge');
+        const textEl = document.getElementById('sync-status-text');
+        if (!badge || !textEl) return;
+        badge.classList.remove('syncing', 'synced', 'offline');
+        badge.classList.add(mode);
+        if (mode === 'syncing') {
+            textEl.textContent = detail || '雲端同步中...';
+        } else if (mode === 'synced') {
+            textEl.textContent = detail || '已同步';
+        } else {
+            textEl.textContent = detail || '離線快取模式';
+        }
+    }
+
+    function updateFooterFamilyHint() {
+        const hintEl = document.getElementById('footer-family-hint');
+        if (!hintEl) return;
+        if (currentFamilyCode) {
+            const masked = currentFamilyCode.length > 4
+                ? `•••${currentFamilyCode.slice(-4)}`
+                : currentFamilyCode;
+            hintEl.textContent = `｜代碼：${masked}｜`;
+        } else {
+            hintEl.textContent = '｜未綁定代碼｜';
+        }
+    }
+
+    function getFamilyDocRef(code) {
+        // 採用方式 B：2 段文件路徑 families/{familyCode}，狀態存於該文件的 state 欄位
+        return doc(db, 'families', code);
+    }
+
+    function resolveInitialFamilyCode() {
+        try {
+            const url = new URL(window.location.href);
+            const rawUrlCode = url.searchParams.get('code');
+            if (rawUrlCode !== null) {
+                const cleaned = rawUrlCode.trim();
+                url.searchParams.delete('code');
+                const cleanUrl = url.pathname + (url.searchParams.toString() ? `?${url.searchParams.toString()}` : '') + url.hash;
+                try {
+                    window.history.replaceState(null, '', cleanUrl);
+                } catch (histErr) {
+                    console.warn("無法更新網址列（可能為本機 file:// 環境）：", histErr);
+                }
+                if (cleaned.length >= 8 && !cleaned.includes('/')) {
+                    try { localStorage.setItem(FAMILY_CODE_STORAGE_KEY, cleaned); } catch (e) {}
+                    return cleaned;
+                }
+            }
+        } catch (err) {
+            console.warn("解析網址參數失敗：", err);
+        }
+
+        try {
+            const savedCode = (localStorage.getItem(FAMILY_CODE_STORAGE_KEY) || '').trim();
+            if (savedCode.length >= 8 && !savedCode.includes('/')) {
+                return savedCode;
+            }
+        } catch (err) {
+            console.warn("讀取家庭代碼失敗：", err);
+        }
+        return '';
+    }
+
+    function openFamilyCodeModal() {
+        const modal = document.getElementById('familyCodeModal');
+        const input = document.getElementById('family-code-input');
+        const errEl = document.getElementById('family-code-error');
+        if (input) input.value = '';
+        if (errEl) errEl.textContent = '';
+        if (modal) modal.style.display = 'flex';
+        if (input) setTimeout(() => input.focus(), 50);
+    }
+
+    function closeFamilyCodeModal() {
+        const modal = document.getElementById('familyCodeModal');
+        if (modal) modal.style.display = 'none';
+    }
+
+    function clearFamilyCodeError() {
+        const errEl = document.getElementById('family-code-error');
+        if (errEl) errEl.textContent = '';
+    }
+
+    function validateFamilyCodeInput(raw) {
+        const code = String(raw || '').trim();
+        if (code.length < 8) {
+            return { ok: false, message: '⚠️ 代碼長度不足 8 碼，請輸入 8～12 碼英數混合代碼。' };
+        }
+        if (code.length > 12) {
+            return { ok: false, message: '⚠️ 代碼長度不可超過 12 碼，請輸入 8～12 碼英數混合代碼。' };
+        }
+        if (!/^[A-Za-z0-9]+$/.test(code)) {
+            return { ok: false, message: '⚠️ 代碼僅可使用英文字母與數字，不可包含空白或符號。' };
+        }
+        if (!(/[A-Za-z]/.test(code) && /\d/.test(code))) {
+            return { ok: false, message: '⚠️ 請輸入英數混合代碼（至少包含 1 個英文字母與 1 個數字）。' };
+        }
+        return { ok: true, code };
+    }
+
+    function submitFamilyCode() {
+        const input = document.getElementById('family-code-input');
+        const errEl = document.getElementById('family-code-error');
+        const result = validateFamilyCodeInput(input ? input.value : '');
+        if (!result.ok) {
+            if (errEl) errEl.textContent = result.message;
+            if (input) input.focus();
+            return;
+        }
+        try {
+            localStorage.setItem(FAMILY_CODE_STORAGE_KEY, result.code);
+        } catch (err) {
+            console.warn("無法將家庭代碼寫入 localStorage：", err);
+        }
+        closeFamilyCodeModal();
+        connectToFamily(result.code);
+    }
+
+    function switchFamilyCode() {
+        if (!confirm("確定要切換家庭代碼嗎？\n\n此操作僅會清除本機記憶的代碼並重新輸入，不會刪除雲端上的既有資料。")) {
+            return;
+        }
+        if (cloudSaveTimer) {
+            clearTimeout(cloudSaveTimer);
+            cloudSaveTimer = null;
+        }
+        if (unsubscribeSnapshot) {
+            try { unsubscribeSnapshot(); } catch (err) { console.warn("解除監聽失敗：", err); }
+            unsubscribeSnapshot = null;
+        }
+        try {
+            localStorage.removeItem(FAMILY_CODE_STORAGE_KEY);
+        } catch (err) {
+            console.warn("清除 localStorage 家庭代碼失敗：", err);
+        }
+        currentFamilyCode = '';
+        isInitialSnapshotDone = false;
+        hasPendingCloudWrite = false;
+        updateFooterFamilyHint();
+        setSyncStatus('offline', '離線快取模式');
+        openFamilyCodeModal();
+    }
+
+    async function writeStateToCloud({ replaceState = false } = {}) {
+        if (!db || !currentFamilyCode) {
+            setSyncStatus('offline', '離線快取模式');
+            return false;
+        }
+        if (!navigator.onLine) {
+            hasPendingCloudWrite = true;
+            setSyncStatus('offline', '離線快取模式');
+            return false;
+        }
+        try {
+            setSyncStatus('syncing', '雲端同步中...');
+            const docRef = getFamilyDocRef(currentFamilyCode);
+            const payload = {
+                state: sanitizeForFirestore(appData),
+                updatedAt: Date.now(),
+                updatedBy: CLIENT_ID
+            };
+            const options = replaceState
+                ? { mergeFields: ['state', 'updatedAt', 'updatedBy'] }
+                : { merge: true };
+            await setDoc(docRef, payload, options);
+            hasPendingCloudWrite = false;
+            setSyncStatus('synced', '已同步');
+            return true;
+        } catch (err) {
+            console.error("寫入 Firestore 失敗，保留本機離線快取：", err);
+            hasPendingCloudWrite = true;
+            setSyncStatus('offline', '離線快取模式');
+            return false;
+        }
+    }
+
+    function scheduleCloudSave({ immediate = false, replaceState = false } = {}) {
+        if (!db || !currentFamilyCode) {
+            setSyncStatus('offline', '離線快取模式');
+            return Promise.resolve(false);
+        }
+        if (cloudSaveTimer) {
+            clearTimeout(cloudSaveTimer);
+            cloudSaveTimer = null;
+        }
+        if (immediate) {
+            return writeStateToCloud({ replaceState });
+        }
+        setSyncStatus('syncing', '雲端同步中...');
+        return new Promise((resolve) => {
+            cloudSaveTimer = setTimeout(() => {
+                cloudSaveTimer = null;
+                writeStateToCloud({ replaceState }).then(resolve).catch(() => resolve(false));
+            }, SAVE_DEBOUNCE_MS);
+        });
+    }
+
+    function applyRemoteState(remoteState) {
+        appData = normalizeAppData(remoteState);
+        domains = getDynamicDomains();
+        safeWriteLocalCache(appData);
+        updateDomainSelects();
+
+        const startInput = document.getElementById('proj-start-date');
+        const endInput = document.getElementById('proj-end-date');
+        if (startInput) startInput.value = appData.startDate;
+        if (endInput) endInput.value = appData.endDate;
+
+        if (!isInitialSnapshotDone && !userHasNavigatedDate) {
+            const todayStr = getLocalISODate(new Date());
+            if (todayStr >= appData.startDate && todayStr <= appData.endDate) {
+                currentDateStr = todayStr;
+            } else {
+                currentDateStr = appData.startDate;
+            }
+        }
+
+        renderAll();
+        loadDayToDOM(currentDateStr);
+    }
+
+    function connectToFamily(code) {
+        currentFamilyCode = code;
+        isInitialSnapshotDone = false;
+        updateFooterFamilyHint();
+
+        if (unsubscribeSnapshot) {
+            try { unsubscribeSnapshot(); } catch (err) { console.warn("解除舊監聽失敗：", err); }
+            unsubscribeSnapshot = null;
+        }
+
+        if (!db) {
+            setSyncStatus('offline', '離線快取模式');
+            return;
+        }
+
+        setSyncStatus('syncing', '雲端同步中...');
+        try {
+            const docRef = getFamilyDocRef(currentFamilyCode);
+            unsubscribeSnapshot = onSnapshot(
+                docRef,
+                (snap) => {
+                    if (!snap.exists() || !snap.data() || !snap.data().state) {
+                        isInitialSnapshotDone = true;
+                        safeWriteLocalCache(appData);
+                        writeStateToCloud({ replaceState: true }).catch((err) => {
+                            console.error("初始化雲端資料失敗：", err);
+                        });
+                        return;
+                    }
+
+                    const docData = snap.data();
+                    const isLocalEcho = snap.metadata.hasPendingWrites || (docData.updatedBy === CLIENT_ID && isInitialSnapshotDone);
+
+                    if (!isLocalEcho) {
+                        applyRemoteState(docData.state);
+                    } else {
+                        safeWriteLocalCache(appData);
+                    }
+
+                    isInitialSnapshotDone = true;
+                    if (!navigator.onLine || snap.metadata.fromCache) {
+                        setSyncStatus('offline', '離線快取模式');
+                    } else {
+                        setSyncStatus('synced', '已同步');
+                    }
+                },
+                (err) => {
+                    console.error("Firestore 即時監聽發生錯誤：", err);
+                    setSyncStatus('offline', '離線快取模式');
+                }
+            );
+        } catch (err) {
+            console.error("建立 Firestore 監聽失敗：", err);
+            setSyncStatus('offline', '離線快取模式');
+        }
+    }
+
+    window.addEventListener('offline', () => {
+        setSyncStatus('offline', '離線快取模式');
+    });
+
+    window.addEventListener('online', () => {
+        if (db && currentFamilyCode) {
+            if (hasPendingCloudWrite) {
+                writeStateToCloud().catch(() => {});
+            } else {
+                setSyncStatus('synced', '已同步');
+            }
+        }
+    });
 
     function updateDomainSelects() {
         let optionsHtml = domains.map(d => `<option value="${escapeHTML(d)}">${escapeHTML(d)}</option>`).join('');
@@ -594,62 +1115,15 @@
         
         domains = getDynamicDomains();
         updateDomainSelects();
-        syncAndRenderDomains();
+        syncAndRenderDomains({ replaceState: true });
         loadDayToDOM(currentDateStr);
         renderCalendar();
         alert(`✅ 已成功刪除「${delDom}」領域，相關資料已完整移轉至「其他」。`);
     }
 
     function sortDomainOptions(domain) {
-        const typeWeight = { "指定": 1, "自主": 2, "其他": 3 };
-        appData.domainOptions[domain].sort((a, b) => {
-            let wA = typeWeight[a.type] || 99; let wB = typeWeight[b.type] || 99;
-            if (wA !== wB) return wA - wB;
-            let pA = (a.memo === "★專案") ? 1 : 2; let pB = (b.memo === "★專案") ? 1 : 2;
-            if (pA !== pB) return pA - pB;
-            return 0;
-        });
+        sortDomainOptionsOnData(appData, domain);
     }
-
-    if(!appData.projects) appData.projects = [];
-    if(!appData.goals) appData.goals = [];
-    appData.projects.forEach(p => { 
-        if(!p.status) p.status = 'active'; 
-        if(p.ep === undefined) p.ep = 5;
-
-        if(!p.id) {
-            p.id = generateUUID();
-            let opt = appData.domainOptions[p.domain]?.find(o => o.name === p.name && o.memo === "★專案");
-            if (opt) opt.id = p.id;
-            
-            Object.keys(appData.days).forEach(date => {
-                if (appData.days[date].tasks) {
-                    appData.days[date].tasks.forEach(t => {
-                        if (t.progress === p.name && !t.projId) t.projId = p.id;
-                    });
-                }
-            });
-        }
-    });
-    Object.keys(appData.domainOptions).forEach(dom => {
-        appData.domainOptions[dom] = appData.domainOptions[dom].map(opt => {
-            if (typeof opt === 'string') return {id: generateUUID(), type: "指定", name: opt, memo: "", hidden:false, ep: 5};
-            if (!opt.id) opt.id = generateUUID();
-            if (!opt.type) opt.type = "指定"; 
-            if (opt.memo === "★長期專案" || opt.memo === "★長期專案") opt.memo = "★專案";
-            if (opt.hidden === undefined) opt.hidden = false;
-            if (opt.ep === undefined) opt.ep = 5;
-            return opt;
-        });
-        sortDomainOptions(dom);
-    });
-    Object.keys(appData.days).forEach(date => {
-        if(appData.days[date].tasks) {
-            appData.days[date].tasks.forEach(t => {
-                if(t.ep === undefined) t.ep = 5;
-            });
-        }
-    });
 
     let currentDateStr = appData.startDate; 
     let editingProjectIdx = -1;
@@ -669,7 +1143,7 @@
         "Be the hero of your own story.\n做自己故事裡的英雄。", "Stay curious, stay wild!\n保持好奇，保持熱血！"
     ];
 
-    window.onload = function() { 
+    function initApp() { 
         updateDomainSelects();
         document.getElementById('proj-start-date').value = appData.startDate;
         document.getElementById('proj-end-date').value = appData.endDate;
@@ -683,20 +1157,29 @@
         
         renderAll();
         loadDayToDOM(currentDateStr);
-    };
 
-    function saveData() { 
-        try {
-            localStorage.setItem('holidayLabData_v17.0', JSON.stringify(appData)); 
-            updateEP(); 
-        } catch (e) {
-            alert("⚠️ 儲存失敗：瀏覽器儲存空間已滿或處於無痕模式，系統無法存入進度資料！");
+        const initialCode = resolveInitialFamilyCode();
+        if (initialCode) {
+            connectToFamily(initialCode);
+        } else {
+            updateFooterFamilyHint();
+            setSyncStatus('offline', '離線快取模式');
+            openFamilyCodeModal();
         }
     }
 
-    function syncAndRenderDomains() {
+    function saveData(options = {}) { 
+        const localOk = safeWriteLocalCache(appData);
+        if (!localOk) {
+            alert("⚠️ 本機離線快取寫入失敗：瀏覽器儲存空間可能已滿或處於無痕模式。");
+        }
+        updateEP();
+        return scheduleCloudSave(options);
+    }
+
+    function syncAndRenderDomains(options = {}) {
         domains.forEach(d => sortDomainOptions(d));
-        saveData();
+        saveData(options);
         renderSettings();
     }
     
@@ -707,7 +1190,7 @@
         const a = document.createElement('a');
         a.href = url;
         let d = new Date();
-        a.download = `HolidayLab_Backup_${d.getFullYear()}${String(d.getMonth()+1).padStart(2,'0')}${String(d.getDate()).padStart(2,'0')}.json`;
+        a.download = `GrowthLab_Backup_${d.getFullYear()}${String(d.getMonth()+1).padStart(2,'0')}${String(d.getDate()).padStart(2,'0')}.json`;
         a.click();
         URL.revokeObjectURL(url);
         alert("✅ 備份檔案已成功匯出！請妥善保存。");
@@ -717,35 +1200,52 @@
         const file = event.target.files[0];
         if (!file) return;
         const reader = new FileReader();
-        reader.onload = function(e) {
+        reader.onload = async function(e) {
             try {
                 const imported = JSON.parse(e.target.result);
-                if(imported.projects && imported.domainOptions) {
-                    appData = imported;
-                    saveData();
-                    alert("✅ 資料還原成功！系統將重新載入。");
-                    location.reload();
+                if (imported && imported.projects && imported.domainOptions) {
+                    appData = normalizeAppData(imported);
+                    domains = getDynamicDomains();
+                    updateDomainSelects();
+                    document.getElementById('proj-start-date').value = appData.startDate;
+                    document.getElementById('proj-end-date').value = appData.endDate;
+                    await saveData({ immediate: true, replaceState: true });
+                    renderAll();
+                    loadDayToDOM(currentDateStr);
+                    alert("✅ 資料還原成功並已完成同步！");
                 } else {
                     alert("❌ 檔案格式不正確，還原失敗。");
                 }
             } catch (err) {
+                console.error("還原備份失敗：", err);
                 alert("❌ 檔案解析失敗，請確認檔案格式是否正確。");
+            } finally {
+                event.target.value = '';
             }
-            event.target.value = '';
         };
         reader.readAsText(file);
     }
 
-    function clearAllData() {
+    async function clearAllData() {
         if (confirm("⚠️ 警告：即將清除系統內所有設定與進度資料！\n\n系統會先自動幫您匯出一份備份檔。\n確定要繼續執行嗎？")) {
             if (confirm("🚨 二次確認：此操作絕對不可逆！\n\n按下「確定」後，將立即匯出 JSON 備份並徹底清空所有資料！")) {
-                exportData(); 
-                localStorage.removeItem('holidayLabData_v17.0');
-                localStorage.removeItem('holidayLabData_v16.6');
-                setTimeout(() => {
-                    alert("✅ 資料已清除，請妥善保存剛才下載的備份檔！系統即剛重新載入。");
-                    location.reload();
-                }, 500); 
+                exportData();
+                try {
+                    localStorage.removeItem(LOCAL_CACHE_KEY);
+                    localStorage.removeItem(LEGACY_CACHE_KEY);
+                } catch (err) {
+                    console.warn("清除本機快取失敗：", err);
+                }
+                appData = normalizeAppData(createDefaultAppData());
+                domains = getDynamicDomains();
+                updateDomainSelects();
+                document.getElementById('proj-start-date').value = appData.startDate;
+                document.getElementById('proj-end-date').value = appData.endDate;
+                currentDateStr = appData.startDate;
+                await saveData({ immediate: true, replaceState: true });
+                renderAll();
+                loadDayToDOM(currentDateStr);
+                alert("✅ 資料已清除並重置為預設範本，請妥善保存剛才下載的備份檔！");
             }
         }
     }
@@ -782,6 +1282,7 @@
     }
 
     function navigateDate(offset) {
+        userHasNavigatedDate = true;
         saveDOMToDay(); 
         let d = new Date(currentDateStr); d.setDate(d.getDate() + offset);
         currentDateStr = getLocalISODate(d);
@@ -789,6 +1290,7 @@
     }
 
     function jumpToDate(dateStr) { 
+        userHasNavigatedDate = true;
         saveDOMToDay(); currentDateStr = dateStr; 
         loadDayToDOM(currentDateStr); 
         switchTab('view-main', document.querySelector('.tab-nav .tab-btn:nth-child(2)')); 
@@ -1828,6 +2330,63 @@
         } else {
             alert("請輸入內容描述！");
         }
+    }
+
+    // 註冊所有 HTML 行內事件所需的全域函式（ES Module 作用域相容）
+    Object.assign(window, {
+        addDomainOption,
+        addGoal,
+        addNewExchange,
+        addNewTask,
+        cancelEditDomainOption,
+        clearAllData,
+        clearFamilyCodeError,
+        closeAddDomainOptModal,
+        closeAddProjectModal,
+        closeCopyModal,
+        closeEditProjectModal,
+        closeTaskEpModal,
+        confirmCopy,
+        confirmTaskEp,
+        copyFromDate,
+        editProject,
+        exportData,
+        handleExchangeCheck,
+        handleProgressInputBlur,
+        handleProgressSelectChange,
+        handleTaskCheck,
+        importData,
+        jumpToDate,
+        navigateDate,
+        openAddDomainOptModal,
+        openAddProjectModal,
+        openTaskEpModal,
+        previewAddProjectCalc,
+        promptAddDomain,
+        promptDeleteDomain,
+        removeDomainOption,
+        removeGoal,
+        removeProject,
+        saveAndCalculate,
+        saveDOMToDay,
+        saveEditDomainOption,
+        saveEditProject,
+        sortTasks,
+        startEditDomainOption,
+        submitFamilyCode,
+        submitProjectForm,
+        switchFamilyCode,
+        switchTab,
+        toggleGoal,
+        toggleProjectStatus,
+        toggleTaskVisibility,
+        updateProjectRange
+    });
+
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', initApp);
+    } else {
+        initApp();
     }
 </script>
 
