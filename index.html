@@ -414,6 +414,20 @@
         <div style="text-align: center; margin: 30px 0 40px 0;">
             <button class="tab-btn" style="background:#0984e3; color:white; padding:8px 24px; font-size:1.05rem;" onclick="promptAddDomain()">➕ 新增自訂領域</button>
         </div>
+
+        <div class="domain-setting-block" style="border: 2px dashed #6c5ce7; background: #faf9ff;">
+            <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; border-bottom: 2px dashed #a29bfe; margin-bottom: 12px; padding-bottom: 8px;">
+                <h3 class="domain-title" style="border: none; margin: 0; padding: 0; color: #6c5ce7;">☁️ 雲端歷史快照還原</h3>
+                <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                    <button class="tab-btn" style="background:#6c5ce7; color:white; padding:6px 14px; font-size:0.85rem;" onclick="createManualCloudSnapshot()">📸 立即建立快照</button>
+                    <button class="tab-btn" style="background:#f1f2f6; color:#2d3436; padding:6px 14px; font-size:0.85rem;" onclick="loadCloudSnapshots()">🔄 重新整理</button>
+                </div>
+            </div>
+            <div style="font-size: 0.85rem; color: #636e72; margin-bottom: 12px; line-height: 1.5;">
+                系統每日會自動保留最近 7 天雲端快照，並在執行「還原」或「一鍵清除」前自動備份。若發生誤操作，可於此選擇任一時間點還原並同步至所有裝置。
+            </div>
+            <div id="cloud-snapshots-list" style="color: #636e72; font-size: 0.9rem;">切換至此頁面時將自動載入快照清單...</div>
+        </div>
     </div>
 
     <footer class="app-footer">
@@ -570,7 +584,7 @@
 
 <script type="module">
     import { initializeApp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
-    import { getFirestore, doc, onSnapshot, setDoc } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
+    import { getFirestore, doc, collection, onSnapshot, setDoc, getDocs, deleteDoc, query, orderBy, limit } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
 
     const firebaseConfig = {
         apiKey: "AIzaSyBwkiDQX6DDtnb8AWeEL9QbOHtkxw2dJ8c",
@@ -585,6 +599,8 @@
     const FAMILY_CODE_STORAGE_KEY = 'familyCode';
     const LOCAL_CACHE_KEY = 'holidayLabData_v17.0';
     const LEGACY_CACHE_KEY = 'holidayLabData_v16.6';
+    const DAILY_SNAPSHOT_MARKER_KEY = 'growthLabLastDailySnapshot';
+    const MAX_CLOUD_SNAPSHOTS = 14;
     const SAVE_DEBOUNCE_MS = 300;
     const coreDomains = ["語文/閱讀", "數學/邏輯", "社會/人文", "自然/科技", "藝術", "健康/體育", "綜合", "其他"];
 
@@ -933,12 +949,202 @@
             await setDoc(docRef, payload, options);
             hasPendingCloudWrite = false;
             setSyncStatus('synced', '已同步');
+            maybeCreateDailySnapshot();
             return true;
         } catch (err) {
             console.error("寫入 Firestore 失敗，保留本機離線快取：", err);
             hasPendingCloudWrite = true;
             setSyncStatus('offline', '離線快取模式');
             return false;
+        }
+    }
+
+    function getSnapshotCollectionRef(code) {
+        return collection(db, 'families', code, 'snapshots');
+    }
+
+    function formatSnapshotTimestamp(ms) {
+        try {
+            return new Intl.DateTimeFormat('zh-TW', {
+                timeZone: 'Asia/Taipei',
+                year: 'numeric',
+                month: '2-digit',
+                day: '2-digit',
+                hour: '2-digit',
+                minute: '2-digit',
+                second: '2-digit',
+                hour12: false
+            }).format(new Date(ms));
+        } catch (err) {
+            return new Date(ms).toLocaleString();
+        }
+    }
+
+    function buildSnapshotId(prefix) {
+        const now = new Date();
+        const parts = new Intl.DateTimeFormat('en-CA', {
+            timeZone: 'Asia/Taipei',
+            year: 'numeric', month: '2-digit', day: '2-digit',
+            hour: '2-digit', minute: '2-digit', second: '2-digit',
+            hour12: false
+        }).formatToParts(now).reduce((acc, p) => {
+            acc[p.type] = p.value;
+            return acc;
+        }, {});
+        const stamp = `${parts.year}${parts.month}${parts.day}_${parts.hour}${parts.minute}${parts.second}`;
+        return `${prefix}_${stamp}_${Math.random().toString(36).slice(2, 6)}`;
+    }
+
+    async function pruneOldSnapshots() {
+        if (!db || !currentFamilyCode || !navigator.onLine) return;
+        try {
+            const snapQuery = query(
+                getSnapshotCollectionRef(currentFamilyCode),
+                orderBy('createdAt', 'desc'),
+                limit(40)
+            );
+            const snapDocs = await getDocs(snapQuery);
+            if (snapDocs.size <= MAX_CLOUD_SNAPSHOTS) return;
+            const toDelete = snapDocs.docs.slice(MAX_CLOUD_SNAPSHOTS);
+            await Promise.all(toDelete.map(d => deleteDoc(d.ref).catch(() => {})));
+        } catch (err) {
+            console.warn("清理舊雲端快照失敗：", err);
+        }
+    }
+
+    async function createCloudSnapshot(label = '手動快照', customId = '', stateOverride = null) {
+        if (!db || !currentFamilyCode || !navigator.onLine) {
+            return false;
+        }
+        try {
+            const snapshotId = customId || buildSnapshotId('snap');
+            const targetState = normalizeAppData(stateOverride || appData);
+            const snapDocRef = doc(db, 'families', currentFamilyCode, 'snapshots', snapshotId);
+            await setDoc(snapDocRef, {
+                label,
+                createdAt: Date.now(),
+                ep: targetState.ep || 0,
+                dayCount: Object.keys(targetState.days || {}).length,
+                state: sanitizeForFirestore(targetState)
+            }, { merge: true });
+            pruneOldSnapshots();
+            return true;
+        } catch (err) {
+            console.warn("建立雲端快照失敗：", err);
+            return false;
+        }
+    }
+
+    function maybeCreateDailySnapshot() {
+        if (!db || !currentFamilyCode || !navigator.onLine) return;
+        const todayStr = getLocalISODate(new Date());
+        const marker = `${currentFamilyCode}_${todayStr}`;
+        try {
+            if (localStorage.getItem(DAILY_SNAPSHOT_MARKER_KEY) === marker) return;
+            localStorage.setItem(DAILY_SNAPSHOT_MARKER_KEY, marker);
+        } catch (err) {}
+        createCloudSnapshot('每日自動快照', `daily_${todayStr}`).catch(() => {});
+    }
+
+    async function createManualCloudSnapshot() {
+        if (!db || !currentFamilyCode || !navigator.onLine) {
+            alert("⚠️ 目前處於離線狀態或尚未綁定家庭代碼，無法建立雲端快照。");
+            return;
+        }
+        const ok = await createCloudSnapshot('手動建立快照');
+        if (ok) {
+            alert("✅ 已建立雲端快照！");
+            loadCloudSnapshots();
+        } else {
+            alert("❌ 建立雲端快照失敗，請確認網路連線與 Firestore 規則設定。");
+        }
+    }
+
+    async function loadCloudSnapshots() {
+        const listEl = document.getElementById('cloud-snapshots-list');
+        if (!listEl) return;
+        if (!db || !currentFamilyCode) {
+            listEl.innerHTML = '<div style="color:#b2bec3; padding:8px 0;">尚未綁定家庭代碼或處於離線模式。</div>';
+            return;
+        }
+        if (!navigator.onLine) {
+            listEl.innerHTML = '<div style="color:#b2bec3; padding:8px 0;">目前離線中，連線後可重新整理查看雲端快照。</div>';
+            return;
+        }
+        listEl.innerHTML = '<div style="color:#636e72; padding:8px 0;">正在載入雲端快照...</div>';
+        try {
+            const snapQuery = query(
+                getSnapshotCollectionRef(currentFamilyCode),
+                orderBy('createdAt', 'desc'),
+                limit(MAX_CLOUD_SNAPSHOTS)
+            );
+            const querySnap = await getDocs(snapQuery);
+            if (querySnap.empty) {
+                listEl.innerHTML = '<div style="color:#b2bec3; padding:8px 0;">尚無雲端歷史快照，可點擊右上角「📸 立即建立快照」。</div>';
+                return;
+            }
+            let html = '<ul class="settings-list">';
+            querySnap.forEach((docSnap) => {
+                const item = docSnap.data() || {};
+                const timeText = item.createdAt ? formatSnapshotTimestamp(item.createdAt) : docSnap.id;
+                const labelText = escapeHTML(item.label || '雲端快照');
+                const epVal = (item.ep !== undefined) ? item.ep : (item.state?.ep ?? 0);
+                const dayCount = (item.dayCount !== undefined) ? item.dayCount : Object.keys(item.state?.days || {}).length;
+                const safeId = escapeHTML(docSnap.id);
+                html += `
+                    <li style="border-left-color:#6c5ce7;">
+                        <div>
+                            <span style="background:#ede9fe; color:#6c5ce7; padding:2px 8px; border-radius:10px; font-size:0.8rem;">${labelText}</span>
+                            <span>${escapeHTML(timeText)}</span>
+                            <span style="color:#d35400; font-size:0.85rem;">(${epVal} EP / ${dayCount} 天紀錄)</span>
+                        </div>
+                        <div>
+                            <button type="button" class="btn-status" style="background:#6c5ce7 !important;" onclick="restoreCloudSnapshot('${safeId}')">⏪ 還原此版本</button>
+                        </div>
+                    </li>`;
+            });
+            html += '</ul>';
+            listEl.innerHTML = html;
+        } catch (err) {
+            console.error("讀取雲端快照失敗：", err);
+            listEl.innerHTML = '<div style="color:#d63031; padding:8px 0;">⚠️ 讀取雲端快照失敗，請確認 Firestore 安全性規則已放行 snapshots 子集合。</div>';
+        }
+    }
+
+    async function restoreCloudSnapshot(snapshotId) {
+        if (!db || !currentFamilyCode || !navigator.onLine) {
+            alert("⚠️ 目前離線中，無法從雲端還原快照。");
+            return;
+        }
+        if (!confirm(`確定要將雲端與所有裝置還原至快照「${snapshotId}」嗎？\n\n系統會在還原前自動備份目前的最新狀態。`)) {
+            return;
+        }
+        try {
+            const snapQuery = query(
+                getSnapshotCollectionRef(currentFamilyCode),
+                orderBy('createdAt', 'desc'),
+                limit(MAX_CLOUD_SNAPSHOTS)
+            );
+            const querySnap = await getDocs(snapQuery);
+            const targetDoc = querySnap.docs.find(d => d.id === snapshotId);
+            if (!targetDoc || !targetDoc.data()?.state) {
+                alert("❌ 找不到該快照資料，請重新整理後再試。");
+                return;
+            }
+            await createCloudSnapshot('還原前備份', buildSnapshotId('pre_restore'), appData);
+            appData = normalizeAppData(targetDoc.data().state);
+            domains = getDynamicDomains();
+            updateDomainSelects();
+            document.getElementById('proj-start-date').value = appData.startDate;
+            document.getElementById('proj-end-date').value = appData.endDate;
+            await saveData({ immediate: true, replaceState: true });
+            renderAll();
+            loadDayToDOM(currentDateStr);
+            loadCloudSnapshots();
+            alert("✅ 已成功還原雲端快照並同步至所有裝置！");
+        } catch (err) {
+            console.error("還原雲端快照失敗：", err);
+            alert("❌ 還原雲端快照失敗，請稍後再試。");
         }
     }
 
@@ -1204,6 +1410,7 @@
             try {
                 const imported = JSON.parse(e.target.result);
                 if (imported && imported.projects && imported.domainOptions) {
+                    await createCloudSnapshot('匯入覆寫前備份', buildSnapshotId('pre_import'), appData);
                     appData = normalizeAppData(imported);
                     domains = getDynamicDomains();
                     updateDomainSelects();
@@ -1212,6 +1419,7 @@
                     await saveData({ immediate: true, replaceState: true });
                     renderAll();
                     loadDayToDOM(currentDateStr);
+                    loadCloudSnapshots();
                     alert("✅ 資料還原成功並已完成同步！");
                 } else {
                     alert("❌ 檔案格式不正確，還原失敗。");
@@ -1230,6 +1438,7 @@
         if (confirm("⚠️ 警告：即將清除系統內所有設定與進度資料！\n\n系統會先自動幫您匯出一份備份檔。\n確定要繼續執行嗎？")) {
             if (confirm("🚨 二次確認：此操作絕對不可逆！\n\n按下「確定」後，將立即匯出 JSON 備份並徹底清空所有資料！")) {
                 exportData();
+                await createCloudSnapshot('清除前備份', buildSnapshotId('pre_clear'), appData);
                 try {
                     localStorage.removeItem(LOCAL_CACHE_KEY);
                     localStorage.removeItem(LEGACY_CACHE_KEY);
@@ -1245,6 +1454,7 @@
                 await saveData({ immediate: true, replaceState: true });
                 renderAll();
                 loadDayToDOM(currentDateStr);
+                loadCloudSnapshots();
                 alert("✅ 資料已清除並重置為預設範本，請妥善保存剛才下載的備份檔！");
             }
         }
@@ -1261,7 +1471,7 @@
         document.querySelectorAll('.tab-nav .tab-btn').forEach(btn => btn.classList.remove('active'));
         btnElement.classList.add('active');
         if(viewId === 'view-calendar') renderCalendar();
-        if(viewId === 'view-settings') renderSettings();
+        if(viewId === 'view-settings') { renderSettings(); loadCloudSnapshots(); }
     }
 
     function updateProjectRange() {
@@ -2349,6 +2559,7 @@
         confirmCopy,
         confirmTaskEp,
         copyFromDate,
+        createManualCloudSnapshot,
         editProject,
         exportData,
         handleExchangeCheck,
@@ -2357,6 +2568,7 @@
         handleTaskCheck,
         importData,
         jumpToDate,
+        loadCloudSnapshots,
         navigateDate,
         openAddDomainOptModal,
         openAddProjectModal,
@@ -2367,6 +2579,7 @@
         removeDomainOption,
         removeGoal,
         removeProject,
+        restoreCloudSnapshot,
         saveAndCalculate,
         saveDOMToDay,
         saveEditDomainOption,
